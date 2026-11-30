@@ -5,6 +5,7 @@ import { css, F, upload, slugify } from "./adminkit.jsx";
 import { Categories, Comments, Settings } from "./AdminTabs.jsx";
 import { ImportTab } from "./AdminImport.jsx";
 import { Stats } from "./AdminStats.jsx";
+import { PostsList } from "./AdminPosts.jsx";
 import { useSettings } from "./site.jsx";
 
 const EMPTY = { name: "", slug: "", category_id: "", subcategory: "", short_desc: "", seo_title: "", content: "", sys_req: "", developer: "", license_type: "full_version", languages: "Multilingual", file_name: "", platform: "Windows", uploaded_by: "", tags: "", rating: 4.5, rating_count: 0, is_featured: false, icon_url: "", images: [], status: "published", custom_schema: "", source_type: "none", source_id: "", auto_update: true, official_site: "", publish_at: "", image_alts: [] };
@@ -28,7 +29,7 @@ function Login() {
 export default function Admin() {
   const [user, setUser] = useState(undefined);
   const [tab, setTab] = useState("posts"), [editId, setEditId] = useState(null);
-  const [cats, setCats] = useState([]), [posts, setPosts] = useState([]), [q, setQ] = useState(""), [flt, setFlt] = useState("all");
+  const [cats, setCats] = useState([]);
   const [f, setF] = useState(EMPTY), [vs, setVs] = useState([{ ...EV, is_latest: true }]);
   const [msg, setMsg] = useState(""), [busy, setBusy] = useState(false);
   const [bump, setBump] = useState(false);          // "Latest date laga kar top par lao"
@@ -42,14 +43,13 @@ export default function Admin() {
   }, []);
   const load = () => {
     supabase.from("categories").select("id,name").order("sort_order").then(({ data }) => setCats(data || []));
-    supabase.from("software").select("id,name,slug,status,download_count,publish_at").order("created_at", { ascending: false }).limit(200).then(({ data }) => setPosts(data || []));
   };
   useEffect(() => { if (user) load(); }, [user, tab]);
   useEffect(() => {   // /admin?edit=ID (new tab me khola gaya) to seedha wahi post edit ho
     if (!user) return;
     const id = new URLSearchParams(window.location.search).get("edit");
     if (id && openEditRef.current) { openEditRef.current(+id); window.history.replaceState(null, "", window.location.pathname); }
-  }, [user]);   // tab badalne par list dobara aati hai
+  }, [user]);
 
   if (user === undefined) return null;
   if (!user) return <Login />;
@@ -91,19 +91,6 @@ export default function Admin() {
     if (rows.length) { const { error: e2 } = await supabase.from("versions").insert(rows); if (e2) { setBusy(false); return setMsg(e2.message); } }
     setBusy(false); load(); setTab("posts"); setMsg("");
   };
-  const wipe = async (onlyDraft) => {
-    if (!posts.length) return alert("Koi post nahi hai");
-    const n = onlyDraft ? posts.filter((p) => p.status !== "published").length : posts.length;
-    if (!n) return alert("Koi Draft nahi hai");
-    if (prompt(`${onlyDraft ? "Sirf Draft/Scheduled" : "SARI"} posts (${n}) delete ho jayengi aur wapas nahi aayengi.\nTasdeeq ke liye DELETE likhen`) !== "DELETE") return;
-    const q = supabase.from("software").delete();
-    const { error } = await (onlyDraft ? q.in("status", ["draft", "scheduled"]) : q.gte("id", 0));
-    if (error) alert(error.message); load();
-  };
-  const del = async (id) => { if (confirm("Is post ko delete karen?")) { await supabase.from("software").delete().eq("id", id); load(); } };
-  const shown = posts.filter((p) => (flt === "all" || p.status === flt) && p.name.toLowerCase().includes(q.toLowerCase()));
-  const nDraft = posts.filter((p) => p.status === "draft").length;
-  const setStatus = async (id, status) => { await supabase.from("software").update({ status }).eq("id", id); load(); };
 
   return (<div className="a"><style>{css}</style>
     <div className="a-top"><div className="in">
@@ -113,17 +100,7 @@ export default function Admin() {
     </div></div>
 
     <div className="a-main">
-      {tab === "posts" && <div className="a-card">
-        <div style={{ display: "flex", gap: 12, marginBottom: 16, alignItems: "center" }}><h3 style={{ margin: 0 }}>Posts ({posts.length})</h3>
-          <input className="a-search" placeholder="Search..." value={q} onChange={(e) => setQ(e.target.value)} style={{ marginLeft: "auto" }} />
-          <button className="a-btn a-pri" onClick={openNew}>+ New Post</button></div>
-<div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}><button className="a-btn" style={{ color: "#e5484d" }} onClick={() => wipe(true)}>Sirf Draft delete karen</button></div>        <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
-          {[["all", "All"], ["published", "Published"], ["draft", `Draft (${nDraft})`], ["scheduled", "Scheduled"]].map(([k, l]) => <button key={k} className={"a-btn" + (flt === k ? " a-pri" : "")} onClick={() => setFlt(k)}>{l}</button>)}
-        </div>
-        <div style={{ overflowX: "auto" }}><table className="a-tbl"><thead><tr><th>Name</th><th>Status</th><th>Downloads</th><th></th></tr></thead><tbody>
-          {shown.map((p) => <tr key={p.id}><td>{p.name}</td><td><span className={"a-tag" + (p.status !== "published" ? " d" : "")}>{p.status}</span>{p.status === "scheduled" && p.publish_at && <div style={{ fontSize: 12, color: "#74767e" }}>{new Date(p.publish_at).toLocaleString()}</div>}</td><td>{p.download_count}</td>
-            <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>{p.status !== "published" ? <button className="a-btn a-pri" onClick={() => setStatus(p.id, "published")}>Publish</button> : <button className="a-btn" onClick={() => setStatus(p.id, "draft")}>Unpublish</button>} <a className="a-btn" href={`/admin?edit=${p.id}`} onClick={(e) => { if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return; e.preventDefault(); openEdit(p.id); }}>Edit</a> <Link className="a-btn" to={`/software/${p.slug}`}>View</Link> <button className="a-btn" style={{ color: "#e5484d" }} onClick={() => del(p.id)}>Delete</button></td></tr>)}
-        </tbody></table></div></div>}
+      {tab === "posts" && <PostsList onNew={openNew} onEdit={openEdit} />}
 
       {tab === "cats" && <Categories />}
       {tab === "comments" && <Comments />}
