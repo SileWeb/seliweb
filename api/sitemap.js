@@ -21,14 +21,14 @@ export default async function handler(req, res) {
   const origin = process.env.SITE_URL || `https://${host}`;
   const [cats, posts] = await Promise.all([
     all("categories?select=slug&order=sort_order"),
-    all("software?status=eq.published&select=slug,created_at&order=created_at.desc"),
+    all("software?status=eq.published&select=slug,created_at,categories(url_path)&order=created_at.desc"),
   ]);
   const day = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
   const url = (loc, lastmod) => `<url><loc>${esc(loc)}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ""}</url>`;
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` +
     url(origin + "/") +
     cats.map((c) => url(`${origin}/category/${encodeURIComponent(c.slug)}`)).join("") +
-    posts.map((p) => url(`${origin}/software/${encodeURIComponent(p.slug)}`, day(p.created_at))).join("") +
+    posts.map((p) => url(`${origin}/${p.categories?.url_path || "software"}/${encodeURIComponent(p.slug)}`, day(p.created_at))).join("") +
     `</urlset>`;
   res.setHeader("Content-Type", "application/xml; charset=utf-8");
   res.setHeader("Cache-Control", "public, s-maxage=600, stale-while-revalidate=1200");

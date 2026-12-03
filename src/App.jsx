@@ -3,11 +3,12 @@ import { Routes, Route, Link, NavLink, useParams, useNavigate, useSearchParams, 
 import { supabase } from "./supabase";
 import { Win, Apple, Game, Search as SearchIcon, Grid, Folder, Down, Android, Book, Video, Cloud, Star, Crown, Chev, Tick, GridFill, Close } from "./icons.jsx";
 import { useSettings, JsonLd } from "./site.jsx";
+import { postPath } from "./paths.js";
 const Post = lazy(() => import("./Post.jsx"));
 const Admin = lazy(() => import("./Admin.jsx"));
 const Download = lazy(() => import("./Download.jsx"));
 
-const COLS = "id,name,slug,subcategory,short_desc,icon_url,platform,download_count,reputation,is_featured,versions(version,file_size_mb,release_date,is_latest)";
+const COLS = "id,name,slug,subcategory,short_desc,icon_url,platform,download_count,reputation,is_featured,categories(url_path),versions(version,file_size_mb,release_date,is_latest)";
 
 const latest = (s) => [...(s.versions || [])].sort((a, b) => (b.is_latest - a.is_latest) || new Date(b.release_date) - new Date(a.release_date))[0];
 
@@ -276,7 +277,7 @@ const titleOf = (s) => { const v = latest(s)?.version; return v && !s.name.inclu
 const Thumb = ({ s }) => s.icon_url ? <img src={s.icon_url} alt={s.name} loading="lazy" decoding="async" /> : <b>{s.name[0]}</b>;
 
 function Row({ s }) {
-  const to = `/software/${s.slug}`, title = titleOf(s);
+  const to = postPath(s), title = titleOf(s);
   return (
     <div className="cw">
       {s.is_featured && <span className="cprem"><Crown /></span>}
@@ -290,7 +291,7 @@ function Row({ s }) {
 }
 
 function Mini({ s }) {
-  const to = `/software/${s.slug}`, title = titleOf(s);
+  const to = postPath(s), title = titleOf(s);
   return (
     <div className="mc">
       <Link to={to} className="mi" aria-label={s.name}><Thumb s={s} /></Link>
@@ -410,7 +411,7 @@ function Nav() {
   useEffect(() => {
     const s = q.trim();
     if (s.length < 2) { setSug([]); return; }
-    const h = setTimeout(() => supabase.from("software").select("id,name,slug,icon_url,subcategory").eq("status", "published").ilike("name", `%${s}%`).limit(6).then(({ data }) => setSug(data || [])), 250);
+    const h = setTimeout(() => supabase.from("software").select("id,name,slug,icon_url,subcategory,categories(url_path)").eq("status", "published").ilike("name", `%${s}%`).limit(6).then(({ data }) => setSug(data || [])), 250);
     return () => clearTimeout(h);
   }, [q]);
   const submit = (e) => { e.preventDefault(); if (q.trim()) { setFocus(false); go(`/search?q=${encodeURIComponent(q.trim())}`); } };
@@ -427,7 +428,7 @@ function Nav() {
         </form>
         {focus && q.trim().length >= 2 && (<div className="sugg">
           <div className="sugt">{sug.length ? "Products" : "Kuch nahi mila"}</div>
-          {sug.map((s) => <Link key={s.id} to={`/software/${s.slug}`} className="sgi" onClick={() => setFocus(false)}>
+          {sug.map((s) => <Link key={s.id} to={postPath(s)} className="sgi" onClick={() => setFocus(false)}>
             {s.icon_url ? <img src={s.icon_url} alt="" width="32" height="32" /> : <b>{s.name[0]}</b>}<span>{s.name}<small>{s.subcategory}</small></span></Link>)}
         </div>)}
       </div>
@@ -481,7 +482,8 @@ export default function App() {
   useEffect(() => {
     document.documentElement.style.setProperty("--pc", st.primary_color);
     if (st.favicon_url) { let l = document.querySelector("link[rel=icon]"); if (!l) { l = document.createElement("link"); l.rel = "icon"; document.head.appendChild(l); } l.href = st.favicon_url; }
-    if (!location.pathname.startsWith("/software")) document.title = st.meta_title || st.site_name;
+    const isPost = /^\/[^/]+\/[^/]+/.test(location.pathname) && !/^\/(category|download)\//.test(location.pathname);
+    if (!isPost) document.title = st.meta_title || st.site_name;
   }, [st]);
   // Roz ka unique visitor count (IP Supabase function track_visit pakarta hai). Admin pages count nahi hote.
   useEffect(() => {
@@ -501,8 +503,8 @@ export default function App() {
       <Route path="/" element={<Home />} />
       <Route path="/search" element={<Search />} />
       <Route path="/category/:slug" element={<Category />} />
-      <Route path="/software/:slug" element={<Post />} />
       <Route path="/download/:slug" element={<Download />} />
+      <Route path="/:prefix/:slug" element={<Post />} />
       <Route path="/admin" element={<Admin />} />
     </Routes>
     </Suspense>

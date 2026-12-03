@@ -1,6 +1,7 @@
 const BRAND = "Filecr"; // Post.jsx wale BRAND ke barabar hi rakhen
 const SB = process.env.VITE_SUPABASE_URL;
 const KEY = process.env.VITE_SUPABASE_KEY;
+const RESERVED = ["download", "category", "search", "admin", "api", "assets"];   // ye post ke URL nahi ban sakte
 
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const jsonLd = (id, data) => `<script type="application/ld+json" id="ld-${id}">${JSON.stringify(data).replace(/</g, "\\u003c")}</script>`;
@@ -41,7 +42,7 @@ function tags({ title, desc, url, image, type, site }) {
 }
 
 export default async function handler(req, res) {
-  const { type, slug } = req.query;
+  const { type, slug, prefix } = req.query;
   const host = req.headers["x-forwarded-host"] || req.headers.host;
   const origin = process.env.SITE_URL || `https://${host}`;
 
@@ -62,15 +63,23 @@ export default async function handler(req, res) {
   const notFound = { status: 404, title: "404 - Page not found", head: noindex, body: `<main><h1>404 - Page not found</h1><p><a href="/">Go to homepage</a></p></main>` };
   let page = notFound;
 
-  if (type === "post") {
-    const rows = await q(`software?slug=eq.${encodeURIComponent(slug)}&status=eq.published&select=*,categories(name,slug),versions(*)&limit=1`);
+  if (type === "post" && !RESERVED.includes(String(prefix || "").toLowerCase())) {
+    const rows = await q(`software?slug=eq.${encodeURIComponent(slug)}&status=eq.published&select=*,categories(name,slug,url_path),versions(*)&limit=1`);
     if (rows === null) return send(200, html);   // database masla: normal app chalne den
     const s = rows[0];
     if (s) {
+      // URL ka beech wala hissa (software / game / mac) category se aata hai. Galat ho to sahi URL par 301 redirect
+      const path = s.categories?.url_path || "software";
+      if (prefix !== path) {
+        res.statusCode = 301;
+        res.setHeader("Location", `${origin}/${path}/${encodeURIComponent(s.slug)}`);
+        res.setHeader("Cache-Control", "public, s-maxage=3600");
+        return res.end();
+      }
       const lv = newest(s.versions), imgs = s.images || [];
       const h1 = withYear(s.seo_title || `${s.name} ${lv?.version || ""}`);
       const desc = (s.short_desc || "").slice(0, 160);
-      const url = `${origin}/software/${s.slug}`;
+      const url = `${origin}/${path}/${s.slug}`;
       const image = imgs[0] || s.icon_url;
       let custom = null;
       try { custom = s.custom_schema ? JSON.parse(s.custom_schema) : null; } catch { custom = null; }
@@ -91,10 +100,11 @@ export default async function handler(req, res) {
       const title = `${c.name} Software Download - ${site}`;
       const desc = c.description || `Browse and download the latest ${c.name} software with version history and direct download links.`;
       const url = `${origin}/category/${c.slug}`;
+      const base = c.url_path || "software";
       page = {
         status: 200, title,
         head: tags({ title, desc, url, image: st.logo_url, type: "website", site }),
-        body: `<main><nav><a href="/">Home</a></nav><h1>${esc(c.name)}</h1><ul>${list.map((x) => `<li><a href="/software/${esc(x.slug)}">${esc(x.name)}</a> - ${esc(x.short_desc)}</li>`).join("")}</ul></main>`,
+        body: `<main><nav><a href="/">Home</a></nav><h1>${esc(c.name)}</h1><ul>${list.map((x) => `<li><a href="/${esc(base)}/${esc(x.slug)}">${esc(x.name)}</a> - ${esc(x.short_desc)}</li>`).join("")}</ul></main>`,
       };
     }
   }

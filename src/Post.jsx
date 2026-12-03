@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useNavigate } from "react-router-dom";
 import { supabase } from "./supabase";
 import { Heart, Clock, Down, Chev } from "./icons.jsx";
 import { JsonLd, useSettings } from "./site.jsx";
+import { postPath } from "./paths.js";
 
 const css = `
 .ban{background:linear-gradient(90deg,#10c9a0,#1fc3f0);color:#fff;padding:22px 0}
@@ -59,7 +60,8 @@ const meta = (t, d) => {
 };
 
 export default function Post() {
-  const { slug } = useParams();
+  const { slug, prefix } = useParams();
+  const nav = useNavigate();
   const [s, setS] = useState(null), [rel, setRel] = useState([]), [cm, setCm] = useState([]);
   const [i, setI] = useState(0), [more, setMore] = useState(false), [fav, setFav] = useState(false), [sent, setSent] = useState(false);
 
@@ -75,7 +77,7 @@ export default function Post() {
     (async () => {
       try {
         // 1 query me sab; embed fail ho to alag-alag queries
-        let r = await supabase.from("software").select("*, categories(name,slug), versions(*)").eq("slug", slug).maybeSingle();
+        let r = await supabase.from("software").select("*, categories(name,slug,url_path), versions(*)").eq("slug", slug).maybeSingle();
         let data = r.data;
         if (r.error) {
           const p1 = await supabase.from("software").select("*").eq("slug", slug).maybeSingle();
@@ -83,7 +85,7 @@ export default function Post() {
           data = p1.data;
           if (data) {
             const [c, v] = await Promise.all([
-              supabase.from("categories").select("name,slug").eq("id", data.category_id).maybeSingle(),
+              supabase.from("categories").select("name,slug,url_path").eq("id", data.category_id).maybeSingle(),
               supabase.from("versions").select("*").eq("software_id", data.id),
             ]);
             data = { ...data, categories: c.data, versions: v.data || [] };
@@ -92,10 +94,13 @@ export default function Post() {
         if (!on) return;
         if (!data) { setErr(`Ye post nahi mili (slug: ${slug})`); return; }
         data.versions = data.versions || [];
+        // URL ka beech wala hissa (software / game / mac) galat ho to sahi URL par bhej do
+        const want = data.categories?.url_path || "software";
+        if (prefix && prefix !== want) nav(`/${want}/${data.slug}`, { replace: true });
         setS(data);
         meta(withYear(data.seo_title || `${data.name} ${newest(data.versions)?.version || ""}`), data.short_desc);
         try { setFav(JSON.parse(localStorage.getItem("fav") || "[]").includes(data.id)); } catch { /* ignore */ }
-        supabase.from("software").select("id,name,slug,icon_url,platform,versions(version,file_size_mb,is_latest,release_date)").eq("category_id", data.category_id).neq("id", data.id).eq("status", "published").limit(6).then(({ data: x }) => on && setRel(x || []));
+        supabase.from("software").select("id,name,slug,icon_url,platform,categories(url_path),versions(version,file_size_mb,is_latest,release_date)").eq("category_id", data.category_id).neq("id", data.id).eq("status", "published").limit(6).then(({ data: x }) => on && setRel(x || []));
         supabase.from("comments").select("name,message,created_at").eq("software_id", data.id).eq("approved", true).order("created_at", { ascending: false }).then(({ data: x }) => on && setCm(x || []));
       } catch (e) { if (on) setErr(e.message || String(e)); }
     })();
@@ -128,7 +133,7 @@ export default function Post() {
   let custom = null;
   try { custom = s.custom_schema ? JSON.parse(s.custom_schema) : null; } catch { custom = null; }
   const ld = custom || { "@context": "https://schema.org", "@type": "SoftwareApplication", name: s.name, description: s.short_desc, image: imgs[0] || s.icon_url || undefined, applicationCategory: s.categories?.name, operatingSystem: lv?.os, softwareVersion: lv?.version, fileSize: lv?.file_size_mb ? `${lv.file_size_mb} MB` : undefined, datePublished: lv?.release_date || undefined, downloadUrl: lv?.download_url, author: s.developer ? { "@type": "Organization", name: s.developer } : undefined, offers: { "@type": "Offer", price: "0", priceCurrency: "USD" }, aggregateRating: s.rating_count > 0 ? { "@type": "AggregateRating", ratingValue: s.rating, ratingCount: s.rating_count } : undefined };
-  const crumbs = { "@context": "https://schema.org", "@type": "BreadcrumbList", itemListElement: [["Home", origin], [s.categories?.name, `${origin}/category/${s.categories?.slug}`], [s.name, `${origin}/software/${s.slug}`]].map(([name, item], i) => ({ "@type": "ListItem", position: i + 1, name, item })) };
+  const crumbs = { "@context": "https://schema.org", "@type": "BreadcrumbList", itemListElement: [["Home", origin], [s.categories?.name, `${origin}/category/${s.categories?.slug}`], [s.name, `${origin}${postPath(s)}`]].map(([name, item], i) => ({ "@type": "ListItem", position: i + 1, name, item })) };
 
   return (<>
     <style>{css}</style>
@@ -201,7 +206,7 @@ export default function Post() {
         <div className="card">
           <h2>Related Products</h2>
           {rel.map((r) => { const v = newest(r.versions); const [a, b] = sz(v?.file_size_mb); return (
-            <Link to={`/software/${r.slug}`} className="rel" key={r.id}>
+            <Link to={postPath(r)} className="rel" key={r.id}>
               {r.icon_url ? <img src={r.icon_url} alt="" loading="lazy" width="64" height="64" /> : <i />}
               <div><div>{r.name} {v?.version}</div><small style={{ color: "var(--pc,#0a8f6b)" }}>{r.platform}</small><div style={{ fontSize: 22 }}>{a}<small>{b}</small></div></div>
             </Link>); })}

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { supabase } from "./supabase";
 import { useSettings } from "./site.jsx";
+import { postPath } from "./paths.js";
 
 const css = `
 .dlp{max-width:620px;margin:60px auto;padding:0 16px}
@@ -31,13 +32,13 @@ export default function Download() {
   // 1) Version ka asal download_url database se lo
   useEffect(() => {
     let on = true;
-    supabase.from("software").select("name,slug,versions(*)").eq("slug", slug).maybeSingle()
+    supabase.from("software").select("name,slug,categories(url_path),versions(*)").eq("slug", slug).maybeSingle()
       .then(({ data, error }) => {
         if (!on) return;
         const vs = [...(data?.versions || [])].sort((a, b) => (b.is_latest - a.is_latest) || new Date(b.release_date) - new Date(a.release_date));
         const pick = (ver && vs.find((x) => String(x.version) === ver)) || vs[0];
         if (error || !pick) setErr("Download link not found.");
-        else setV({ download_url: pick.download_url, software: { name: data.name, slug: data.slug } });
+        else setV({ download_url: pick.download_url, software: { name: data.name, slug: data.slug, categories: data.categories } });
       });
     return () => { on = false; };
   }, [slug, ver]);
@@ -68,7 +69,7 @@ export default function Download() {
             <h2>{v.software?.name || "Your file"}</h2>
             <p className="sub">Your download will start in {Math.max(left, 0)} second{left === 1 ? "" : "s"}...</p>
             <a className="go" href={target}>Download now</a>
-            {v.software?.slug && <Link to={`/software/${v.software.slug}`} className="bk">← Back to post</Link>}
+            {v.software?.slug && <Link to={postPath(v.software)} className="bk">← Back to post</Link>}
           </>
         )}
       </div>

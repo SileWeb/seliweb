@@ -1,4 +1,5 @@
 import { FN } from "./fn.js";
+import { postPath } from "./paths.js";
 
 // Final step: post mukammal hone ke baad
 //  1) article body ka content AI se behtar/unique (headings bilkul wahi rehti hain)
@@ -25,10 +26,10 @@ async function rewriteBody(supabase, post, category, version) {
 }
 
 async function interlinks(supabase, post) {
-  const { data } = await supabase.from("software").select("id,name,slug,versions(version,is_latest)")
+  const { data } = await supabase.from("software").select("id,name,slug,categories(url_path),versions(version,is_latest)")
     .eq("category_id", post.category_id).eq("status", "published").neq("id", post.id).order("created_at", { ascending: false }).limit(6);
   if (!data?.length) return "";
-  const li = data.map((p) => { const v = (p.versions || []).find((x) => x.is_latest) || (p.versions || [])[0]; return `<li><a href="/software/${p.slug}">${p.name}${v?.version && v.version !== "pending" ? " " + v.version : ""} Free Download</a></li>`; }).join("");
+  const li = data.map((p) => { const v = (p.versions || []).find((x) => x.is_latest) || (p.versions || [])[0]; return `<li><a href="${postPath(p)}">${p.name}${v?.version && v.version !== "pending" ? " " + v.version : ""} Free Download</a></li>`; }).join("");
   return `<div data-interlinks="1"><h3>More Downloads You May Like</h3><ul>${li}</ul></div>`;
 }
 

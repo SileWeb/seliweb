@@ -5,13 +5,25 @@ import { DEFAULTS, setSettings } from "./site.jsx";
 
 const ICONS = ["windows", "apple", "android", "game", "book", "video", "folder"];
 const TG = [["show_in_nav", "Nav bar"], ["show_on_home", "Home page"], ["show_in_sidebar", "Sidebar"], ["is_premium", "Crown ♛"]];
+const RESERVED = ["category", "download", "search", "admin", "api", "assets"];   // inhein URL path nahi bana sakte
 
 export function Categories() {
   const [cats, setCats] = useState([]), [nn, setNn] = useState("");
   const load = () => supabase.from("categories").select("*").order("sort_order").then(({ data }) => setCats(data || []));
   useEffect(() => { load(); }, []);
   const upd = async (id, patch) => { setCats((cs) => cs.map((c) => c.id === id ? { ...c, ...patch } : c)); await supabase.from("categories").update(patch).eq("id", id); };
-  const add = async () => { if (!nn.trim()) return; await supabase.from("categories").insert({ name: nn.trim(), slug: slugify(nn), sort_order: cats.length + 1, show_in_nav: true }); setNn(""); load(); };
+  const add = async () => {
+    if (!nn.trim()) return;
+    const p = slugify(nn);
+    await supabase.from("categories").insert({ name: nn.trim(), slug: p, url_path: RESERVED.includes(p) ? p + "-posts" : p, sort_order: cats.length + 1, show_in_nav: true });
+    setNn(""); load();
+  };
+  const setPath = (c, raw, input) => {
+    const v = slugify(raw || "") || null;
+    if (v && RESERVED.includes(v)) { alert(`"${v}" use nahi ho sakta (reserved hai). Koi aur naam likhen.`); input.value = c.url_path || ""; return; }
+    input.value = v || "";
+    if (v !== (c.url_path || null)) upd(c.id, { url_path: v });
+  };
   const del = async (c) => {
     if (!confirm(`"${c.name}" delete karen?`)) return;
     const { error } = await supabase.from("categories").delete().eq("id", c.id);
@@ -22,6 +34,7 @@ export function Categories() {
       <F l="Name"><input defaultValue={c.name} onBlur={(e) => e.target.value !== c.name && upd(c.id, { name: e.target.value })} /></F>
       <F l="Icon"><select value={c.icon || "folder"} onChange={(e) => upd(c.id, { icon: e.target.value })}>{ICONS.map((i) => <option key={i}>{i}</option>)}</select></F>
       <F l="Order"><input type="number" defaultValue={c.sort_order} onBlur={(e) => upd(c.id, { sort_order: +e.target.value })} /></F>
+      <F l="URL path" h="software, game, mac"><input defaultValue={c.url_path || ""} placeholder="software" onBlur={(e) => setPath(c, e.target.value, e.target)} /></F>
       <button className="a-btn" style={{ color: "#e5484d" }} onClick={() => del(c)}>Delete</button>
       <div className="a-tg">{TG.map(([k, l]) => <label className="a-pill" key={k}><input type="checkbox" checked={!!c[k]} onChange={(e) => upd(c.id, { [k]: e.target.checked })} /> {l}</label>)}</div>
     </div>))}
