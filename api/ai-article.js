@@ -1,6 +1,6 @@
 const SB = process.env.VITE_SUPABASE_URL;
 const KEY = process.env.VITE_SUPABASE_KEY;
-const BUDGET = 55000;
+const BUDGET = 56000;   // vercel.json me maxDuration 60 hona chahiye
 
 // Informational words: ye article me nahi chahiye
 const INFO = ["what is", "what are", "how to", "how do", "how does", "why", "guide", "tutorial", "tips", "tricks", "review", "reviews", "vs", "versus", "explained", "beginner", "beginners", "learn", "step by step", "faq", "faqs", "questions"];
@@ -87,14 +87,22 @@ SOURCE NOTES:
 ${notes}${hasBody ? `\n\nEXISTING ARTICLE:\n${textOf(b.content).slice(0, 8000)}` : ""}${b.extra ? `\n\nADDITIONAL REQUIREMENTS FROM THE EDITOR (follow them, but never break the rules above):\n${String(b.extra).slice(0, 1500)}` : ""}${FORMAT}${problems ? `\n\nYour previous attempt had this problem, fix it: ${problems}` : ""}`;
 }
 
-// ---------- Gemini: model khud chunna ----------
-// Google purane models band karta rehta hai, is liye naam code me fix nahi. Maujooda list se sab se naya Flash model liya jata hai.
+// ---------- Gemini ----------
+// Model ka naam code me fix nahi (Google purane models band karta rehta hai). Maujooda list se chunte hain.
 let MODEL_CACHE = { at: 0, list: [] };
-async function modelCandidates(gkey) {
+const THINK_OK = {};   // model -> kaun si thinking setting chali
+const VARIANTS = [
+  { thinkingConfig: { thinkingBudget: 0 } },
+  { thinkingConfig: { thinkingLevel: "minimal" } },
+  { thinkingConfig: { thinkingLevel: "low" } },
+  {},
+];
+
+async function allModels(gkey) {
   if (Date.now() - MODEL_CACHE.at < 3600000 && MODEL_CACHE.list.length) return MODEL_CACHE.list;
   const found = [];
   try {
-    const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", { headers: { "x-goog-api-key": gkey } });
+    const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", { headers: { "x-goog-api-key": gkey }, signal: AbortSignal.timeout(8000) });
     const j = r.ok ? await r.json() : {};
     for (const m of j.models || []) {
       const n = String(m.name || "").replace(/^models\//, "");
@@ -103,50 +111,71 @@ async function modelCandidates(gkey) {
       if (/(image|tts|live|audio|embedding|robotics|computer|thinking|exp|native|vision)/i.test(n)) continue;
       found.push(n);
     }
-  } catch { /* list na mile to neeche ke default */ }
+  } catch { /* list na mile to neeche ke alias */ }
+  MODEL_CACHE = { at: Date.now(), list: found };
+  return found;
+}
+
+function ordered(list, kind) {
   const ver = (n) => parseFloat(n.match(/^gemini-([\d.]+)/)?.[1] || 0);
-  found.sort((a, b) => (ver(b) - ver(a)) || (/lite/.test(a) - /lite/.test(b)) || (/preview/.test(a) - /preview/.test(b)));
-  const list = [...new Set([process.env.GEMINI_MODEL, ...found.slice(0, 4), "gemini-flash-latest", "gemini-flash-lite-latest"].filter(Boolean))];
-  MODEL_CACHE = { at: Date.now(), list };
-  return list;
+  const lite = (n) => /lite/.test(n);
+  const stable = list.filter((n) => !/preview/.test(n)).sort((a, b) => ver(b) - ver(a));
+  const prev = list.filter((n) => /preview/.test(n)).sort((a, b) => ver(b) - ver(a));
+  const main = stable.filter((n) => !lite(n)), lites = stable.filter(lite);
+  const base = kind === "fields" ? [...lites.slice(0, 1), ...main.slice(0, 1)] : [...main.slice(0, 1), ...lites.slice(0, 1)];
+  const alias = kind === "fields" ? ["gemini-flash-lite-latest", "gemini-flash-latest"] : ["gemini-flash-latest", "gemini-flash-lite-latest"];
+  return [...new Set([process.env.GEMINI_MODEL, ...base, ...alias, ...prev.slice(0, 1)].filter(Boolean))];
 }
 
-async function callModel(model, prompt, signal, gkey, gen) {
-  const body = { contents: [{ parts: [{ text: prompt }] }], generationConfig: gen };
-  const send = (b) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: "POST", signal, headers: { "x-goog-api-key": gkey, "content-type": "application/json" }, body: JSON.stringify(b),
-  });
-  let r = await send({ ...body, generationConfig: { ...gen, thinkingConfig: { thinkingBudget: 0 } } });
-  let j = await r.json().catch(() => ({}));
-  if (!r.ok && /thinking/i.test(j.error?.message || "")) { r = await send(body); j = await r.json().catch(() => ({})); }
-  if (!r.ok) {
+function apiErr(status, m) {
+  const e = new Error(m);
+  e.status = status;
+  e.retry = [404, 429, 500, 503].includes(status) || /no longer available|not found|not supported|deprecated|overloaded|unavailable/i.test(m);
+  if (status === 400 && /api key/i.test(m)) { e.message = "Gemini key ghalat hai. Dobara copy karke paste karen."; e.retry = false; }
+  if (status === 429) e.message = "free limit poori (429)";
+  return e;
+}
+
+async function callModel(model, prompt, gkey, gen, ms) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  for (let vi = THINK_OK[model] ?? 0; vi < VARIANTS.length; vi++) {
+    const r = await fetch(url, {
+      method: "POST", signal: AbortSignal.timeout(ms),
+      headers: { "x-goog-api-key": gkey, "content-type": "application/json" },
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { ...gen, ...VARIANTS[vi] } }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) {
+      THINK_OK[model] = vi;
+      const c = j.candidates?.[0];
+      const text = (c?.content?.parts || []).map((p) => p.text || "").join("");
+      if (!text) throw apiErr(500, c?.finishReason === "SAFETY" ? "safety ki wajah se jawab roka" : "khali jawab aaya");
+      return text;
+    }
     const m = j.error?.message || `Gemini ${r.status}`;
-    const e = new Error(m);
-    e.status = r.status;
-    e.retry = [404, 429, 503].includes(r.status) || /no longer available|not found|not supported|deprecated|overloaded/i.test(m);
-    if (r.status === 400 && /api key/i.test(m)) e.message = "Gemini key ghalat hai. Dobara copy karke paste karen.";
-    if (r.status === 429) e.message = "Gemini ki free limit poori ho gayi. Thori der baad dobara try karen.";
-    throw e;
+    if (r.status === 400 && /thinking/i.test(m) && vi < VARIANTS.length - 1) continue;   // agli thinking setting try karo
+    throw apiErr(r.status, m);
   }
-  const c = j.candidates?.[0];
-  const text = (c?.content?.parts || []).map((p) => p.text || "").join("");
-  if (!text) throw new Error(c?.finishReason === "SAFETY" ? "Gemini ne safety ki wajah se jawab roka" : "Gemini ne khali jawab diya");
-  return text;
+  throw apiErr(500, "thinking setting koi nahi chali");
 }
 
-async function gemini(prompt, signal, gkey, extra = {}) {
-  const gen = { temperature: 0.7, maxOutputTokens: 10000, ...extra };
-  const cands = await modelCandidates(gkey);
-  let last;
+async function gemini(prompt, gkey, { kind = "article", gen = {}, deadline }) {
+  const cands = ordered(await allModels(gkey), kind);
+  const tried = [];
   for (const model of cands.slice(0, 4)) {
-    try { return await callModel(model, prompt, signal, gkey, gen); }
-    catch (e) {
-      last = e;
-      if (!e.retry) throw e;                       // aage koi model try karne ka faida nahi
-      if (e.status === 404 || /no longer available|not found/i.test(e.message)) MODEL_CACHE = { at: 0, list: [] };   // list dobara banegi
+    const left = deadline - Date.now();
+    if (left < 8000) break;
+    const ms = Math.min(left - 1000, kind === "fields" ? 18000 : 38000);
+    try {
+      return await callModel(model, prompt, gkey, { temperature: 0.7, maxOutputTokens: 10000, ...gen }, ms);
+    } catch (e) {
+      const timeout = e.name === "TimeoutError" || e.name === "AbortError";
+      tried.push(`${model}: ${timeout ? `time khatam (${Math.round(ms / 1000)}s)` : e.message}`);
+      if (e.status === 404) MODEL_CACHE = { at: 0, list: [] };   // list dobara banegi
+      if (!timeout && !e.retry) throw e;                        // jaise ghalat key: aage try ka faida nahi
     }
   }
-  throw last || new Error("Gemini ka koi model nahi chala");
+  throw new Error("Gemini se jawab nahi aaya. " + tried.join(" | "));
 }
 
 function parse(raw) {
@@ -159,23 +188,23 @@ function parse(raw) {
 }
 
 // ---------- Basic information ke missing fields ----------
-async function fillFields(b, gkey) {
+async function fillFields(b, gkey, deadline) {
   const want = (Array.isArray(b.missing) ? b.missing : []).filter((k) => FIELD_KEYS.includes(k));
   if (!want.length) return { fields: {}, skipped: [] };
   const cats = (Array.isArray(b.categories) ? b.categories : []).slice(0, 40).map((c) => ({ id: String(c.id), name: String(c.name || "") }));
   const subs = (Array.isArray(b.subcategories) ? b.subcategories : []).slice(0, 60).map(String);
-  const prompt = `You are filling missing catalog fields for a software download website.
-Software name: ${b.name}
+  const prompt = `You are filling missing catalog fields for a website.
+Item name: ${b.name}
 ${b.version ? `Version: ${b.version}\n` : ""}${b.category ? `Category: ${b.category}\n` : ""}${b.short_desc ? `Short description: ${b.short_desc}\n` : ""}${textOf(b.content) ? `Article start: ${textOf(b.content).slice(0, 1200)}\n` : ""}
 Return ONLY a JSON object with exactly these keys: ${want.join(", ")}.
 Rules for each key:
 - category_id: the best matching id from this list, or null if none fits: ${JSON.stringify(cats)}
-- developer: the company or person who makes this software. Only if you are confident it is correct, otherwise null.
-- subcategory: a short type of 1 to 3 words, like "Download Managers", "Video Players" or "Racing Games". Prefer one of these existing ones if it fits: ${JSON.stringify(subs)}. Otherwise a new short one, or null if unsure.
+- developer: the company or person who makes it. Only if you are confident it is correct, otherwise null.
+- subcategory: a short type of 1 to 3 words. Prefer one of these existing ones if it fits: ${JSON.stringify(subs)}. Otherwise a new short one, or null if unsure.
 - license_type: one of ${LICENSES.join(", ")}, or null if unsure.
 - languages: like "Multilingual" or "English", or null if unsure.
 Never guess. Use null whenever you are not sure.`;
-  const text = await gemini(prompt, AbortSignal.timeout(BUDGET), gkey, { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: 1000 });
+  const text = await gemini(prompt, gkey, { kind: "fields", deadline, gen: { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: 1000 } });
   let j;
   try { j = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "").trim()); } catch { throw new Error("Gemini ka jawab samajh nahi aaya, dobara try karen"); }
   const clean = (s) => String(s).replace(/[<>{}\[\]*#@|\\]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
@@ -193,6 +222,7 @@ Never guess. Use null whenever you are not sure.`;
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") return res.status(405).json({ error: "POST chahiye" });
+  const t0 = Date.now(), deadline = t0 + BUDGET;
   try {
     const token = tokenOf(req);
     if (!(await isAdmin(token))) return res.status(401).json({ error: "Login zaroori hai" });
@@ -201,17 +231,16 @@ export default async function handler(req, res) {
     const b = typeof req.body === "string" ? JSON.parse(req.body) : req.body || {};
     if (!b.name) return res.status(400).json({ error: "Name nahi mila" });
 
-    if (b.mode === "fields") return res.json(await fillFields(b, gkey));
+    if (b.mode === "fields") return res.json(await fillFields(b, gkey, deadline));
 
     b.min = Math.max(300, Math.min(+b.min || 700, 3000));
     b.max = Math.max(b.min + 100, Math.min(+b.max || 1100, 4000));
     const hasBody = textOf(b.content).length > 80;
 
-    const t0 = Date.now(), signal = AbortSignal.timeout(BUDGET);
     let problems = "", out;
     for (let i = 0; i < 2; i++) {
-      if (i > 0 && Date.now() - t0 > BUDGET - 25000) break;
-      out = parse(await gemini(buildPrompt(b, hasBody, problems), signal, gkey));
+      if (i > 0 && deadline - Date.now() < 25000) break;
+      out = parse(await gemini(buildPrompt(b, hasBody, problems), gkey, { kind: "article", deadline }));
       if (out.words >= b.min * 0.9 && out.words <= b.max * 1.1) break;
       problems = `The article had ${out.words} words. It must be between ${b.min} and ${b.max} words.`;
     }
