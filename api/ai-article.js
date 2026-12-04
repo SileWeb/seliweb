@@ -1,6 +1,5 @@
 const SB = process.env.VITE_SUPABASE_URL;
 const KEY = process.env.VITE_SUPABASE_KEY;
-const MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 const BUDGET = 55000;
 
 // Informational words: ye article me nahi chahiye
@@ -88,25 +87,66 @@ SOURCE NOTES:
 ${notes}${hasBody ? `\n\nEXISTING ARTICLE:\n${textOf(b.content).slice(0, 8000)}` : ""}${b.extra ? `\n\nADDITIONAL REQUIREMENTS FROM THE EDITOR (follow them, but never break the rules above):\n${String(b.extra).slice(0, 1500)}` : ""}${FORMAT}${problems ? `\n\nYour previous attempt had this problem, fix it: ${problems}` : ""}`;
 }
 
-// ---------- Gemini ----------
-async function gemini(prompt, signal, gkey, extra = {}) {
-  const gen = { temperature: 0.7, maxOutputTokens: 8192, ...extra };
+// ---------- Gemini: model khud chunna ----------
+// Google purane models band karta rehta hai, is liye naam code me fix nahi. Maujooda list se sab se naya Flash model liya jata hai.
+let MODEL_CACHE = { at: 0, list: [] };
+async function modelCandidates(gkey) {
+  if (Date.now() - MODEL_CACHE.at < 3600000 && MODEL_CACHE.list.length) return MODEL_CACHE.list;
+  const found = [];
+  try {
+    const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", { headers: { "x-goog-api-key": gkey } });
+    const j = r.ok ? await r.json() : {};
+    for (const m of j.models || []) {
+      const n = String(m.name || "").replace(/^models\//, "");
+      if (!(m.supportedGenerationMethods || []).includes("generateContent")) continue;
+      if (!/^gemini-[\d.]+-flash/.test(n)) continue;
+      if (/(image|tts|live|audio|embedding|robotics|computer|thinking|exp|native|vision)/i.test(n)) continue;
+      found.push(n);
+    }
+  } catch { /* list na mile to neeche ke default */ }
+  const ver = (n) => parseFloat(n.match(/^gemini-([\d.]+)/)?.[1] || 0);
+  found.sort((a, b) => (ver(b) - ver(a)) || (/lite/.test(a) - /lite/.test(b)) || (/preview/.test(a) - /preview/.test(b)));
+  const list = [...new Set([process.env.GEMINI_MODEL, ...found.slice(0, 4), "gemini-flash-latest", "gemini-flash-lite-latest"].filter(Boolean))];
+  MODEL_CACHE = { at: Date.now(), list };
+  return list;
+}
+
+async function callModel(model, prompt, signal, gkey, gen) {
   const body = { contents: [{ parts: [{ text: prompt }] }], generationConfig: gen };
-  const send = (b) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+  const send = (b) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST", signal, headers: { "x-goog-api-key": gkey, "content-type": "application/json" }, body: JSON.stringify(b),
   });
   let r = await send({ ...body, generationConfig: { ...gen, thinkingConfig: { thinkingBudget: 0 } } });
-  let j = await r.json();
-  if (!r.ok && /thinking/i.test(j.error?.message || "")) { r = await send(body); j = await r.json(); }
+  let j = await r.json().catch(() => ({}));
+  if (!r.ok && /thinking/i.test(j.error?.message || "")) { r = await send(body); j = await r.json().catch(() => ({})); }
   if (!r.ok) {
-    if (r.status === 429) throw new Error("Gemini ki free limit poori ho gayi. Thori der baad dobara try karen.");
-    if (r.status === 400 && /api key/i.test(j.error?.message || "")) throw new Error("Gemini key ghalat hai. Dobara copy karke paste karen.");
-    throw new Error(j.error?.message || `Gemini ${r.status}`);
+    const m = j.error?.message || `Gemini ${r.status}`;
+    const e = new Error(m);
+    e.status = r.status;
+    e.retry = [404, 429, 503].includes(r.status) || /no longer available|not found|not supported|deprecated|overloaded/i.test(m);
+    if (r.status === 400 && /api key/i.test(m)) e.message = "Gemini key ghalat hai. Dobara copy karke paste karen.";
+    if (r.status === 429) e.message = "Gemini ki free limit poori ho gayi. Thori der baad dobara try karen.";
+    throw e;
   }
   const c = j.candidates?.[0];
   const text = (c?.content?.parts || []).map((p) => p.text || "").join("");
   if (!text) throw new Error(c?.finishReason === "SAFETY" ? "Gemini ne safety ki wajah se jawab roka" : "Gemini ne khali jawab diya");
   return text;
+}
+
+async function gemini(prompt, signal, gkey, extra = {}) {
+  const gen = { temperature: 0.7, maxOutputTokens: 10000, ...extra };
+  const cands = await modelCandidates(gkey);
+  let last;
+  for (const model of cands.slice(0, 4)) {
+    try { return await callModel(model, prompt, signal, gkey, gen); }
+    catch (e) {
+      last = e;
+      if (!e.retry) throw e;                       // aage koi model try karne ka faida nahi
+      if (e.status === 404 || /no longer available|not found/i.test(e.message)) MODEL_CACHE = { at: 0, list: [] };   // list dobara banegi
+    }
+  }
+  throw last || new Error("Gemini ka koi model nahi chala");
 }
 
 function parse(raw) {
@@ -135,7 +175,7 @@ Rules for each key:
 - license_type: one of ${LICENSES.join(", ")}, or null if unsure.
 - languages: like "Multilingual" or "English", or null if unsure.
 Never guess. Use null whenever you are not sure.`;
-  const text = await gemini(prompt, AbortSignal.timeout(BUDGET), gkey, { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: 600 });
+  const text = await gemini(prompt, AbortSignal.timeout(BUDGET), gkey, { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: 1000 });
   let j;
   try { j = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "").trim()); } catch { throw new Error("Gemini ka jawab samajh nahi aaya, dobara try karen"); }
   const clean = (s) => String(s).replace(/[<>{}\[\]*#@|\\]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
