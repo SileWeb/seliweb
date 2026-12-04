@@ -90,12 +90,11 @@ ${notes}${hasBody ? `\n\nEXISTING ARTICLE:\n${textOf(b.content).slice(0, 8000)}`
 // ---------- Gemini ----------
 // Model ka naam code me fix nahi (Google purane models band karta rehta hai). Maujooda list se chunte hain.
 let MODEL_CACHE = { at: 0, list: [] };
-const THINK_OK = {};   // model -> kaun si thinking setting chali
+const THINK_OK = {};   // model -> kaun si setting chali (agli dafa seedha wohi)
 const VARIANTS = [
   { thinkingConfig: { thinkingBudget: 0 } },
   { thinkingConfig: { thinkingLevel: "minimal" } },
   { thinkingConfig: { thinkingLevel: "low" } },
-  {},
 ];
 
 async function allModels(gkey) {
@@ -130,7 +129,7 @@ function ordered(list, kind) {
 function apiErr(status, m) {
   const e = new Error(m);
   e.status = status;
-  e.retry = [404, 429, 500, 503].includes(status) || /no longer available|not found|not supported|deprecated|overloaded|unavailable/i.test(m);
+  e.retry = [400, 404, 429, 500, 503].includes(status) || /no longer available|not found|not supported|deprecated|overloaded|unavailable|invalid argument/i.test(m);
   if (status === 400 && /api key/i.test(m)) { e.message = "Gemini key ghalat hai. Dobara copy karke paste karen."; e.retry = false; }
   if (status === 429) e.message = "free limit poori (429)";
   return e;
@@ -138,25 +137,31 @@ function apiErr(status, m) {
 
 async function callModel(model, prompt, gkey, gen, ms) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-  for (let vi = THINK_OK[model] ?? 0; vi < VARIANTS.length; vi++) {
+  const { responseMimeType, ...plainGen } = gen;
+  // pehle thinking ki alag alag settings, sab se aakhir me bilkul saada request (na thinking, na JSON mode)
+  const attempts = [...VARIANTS.map((v) => ({ ...gen, ...v })), { ...plainGen }];
+  let lastErr;
+  for (let ai = THINK_OK[model] ?? 0; ai < attempts.length; ai++) {
     const r = await fetch(url, {
       method: "POST", signal: AbortSignal.timeout(ms),
       headers: { "x-goog-api-key": gkey, "content-type": "application/json" },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { ...gen, ...VARIANTS[vi] } }),
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: attempts[ai] }),
     });
     const j = await r.json().catch(() => ({}));
     if (r.ok) {
-      THINK_OK[model] = vi;
+      THINK_OK[model] = ai;
       const c = j.candidates?.[0];
       const text = (c?.content?.parts || []).map((p) => p.text || "").join("");
       if (!text) throw apiErr(500, c?.finishReason === "SAFETY" ? "safety ki wajah se jawab roka" : "khali jawab aaya");
       return text;
     }
     const m = j.error?.message || `Gemini ${r.status}`;
-    if (r.status === 400 && /thinking/i.test(m) && vi < VARIANTS.length - 1) continue;   // agli thinking setting try karo
-    throw apiErr(r.status, m);
+    lastErr = apiErr(r.status, m);
+    const badArg = r.status === 400 && !/api key/i.test(m);
+    if (badArg && ai < attempts.length - 1) continue;   // agli setting try karo
+    throw lastErr;
   }
-  throw apiErr(500, "thinking setting koi nahi chali");
+  throw lastErr || apiErr(500, "koi setting nahi chali");
 }
 
 async function gemini(prompt, gkey, { kind = "article", gen = {}, deadline }) {
@@ -206,7 +211,10 @@ Rules for each key:
 Never guess. Use null whenever you are not sure.`;
   const text = await gemini(prompt, gkey, { kind: "fields", deadline, gen: { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: 1000 } });
   let j;
-  try { j = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "").trim()); } catch { throw new Error("Gemini ka jawab samajh nahi aaya, dobara try karen"); }
+  try {
+    const m = text.match(/\{[\s\S]*\}/);   // saada mode me JSON ke aas paas text aa sakta hai
+    j = JSON.parse((m ? m[0] : text).trim());
+  } catch { throw new Error("Gemini ka jawab samajh nahi aaya, dobara try karen"); }
   const clean = (s) => String(s).replace(/[<>{}\[\]*#@|\\]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
   const fields = {}, skipped = [];
   for (const k of want) {
@@ -222,7 +230,7 @@ Never guess. Use null whenever you are not sure.`;
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") return res.status(405).json({ error: "POST chahiye" });
-  const t0 = Date.now(), deadline = t0 + BUDGET;
+  const deadline = Date.now() + BUDGET;
   try {
     const token = tokenOf(req);
     if (!(await isAdmin(token))) return res.status(401).json({ error: "Login zaroori hai" });
