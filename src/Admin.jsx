@@ -6,6 +6,7 @@ import { Categories, Comments, Settings } from "./AdminTabs.jsx";
 import { ImportTab } from "./AdminImport.jsx";
 import { Stats } from "./AdminStats.jsx";
 import { PostsList } from "./AdminPosts.jsx";
+import { AIWriter } from "./AIWriter.jsx";
 import { useSettings } from "./site.jsx";
 
 const EMPTY = { name: "", slug: "", category_id: "", subcategory: "", short_desc: "", seo_title: "", content: "", sys_req: "", developer: "", license_type: "full_version", languages: "Multilingual", file_name: "", platform: "Windows", uploaded_by: "", tags: "", rating: 4.5, rating_count: 0, is_featured: false, icon_url: "", images: [], status: "published", custom_schema: "", source_type: "none", source_id: "", auto_update: true, official_site: "", publish_at: "", image_alts: [] };
@@ -125,6 +126,7 @@ export default function Admin() {
           </div></div>
 
         <div className="a-card"><h3><b>2</b>Content & SEO</h3><p className="a-sub">Google aur visitors ko ye dikhta hai</p>
+          <AIWriter f={f} setF={setF} vs={vs} cats={cats} />
           <div className="a-g">
             {inp("seo_title", "SEO title (page heading)", { span: true })}{inp("tags", "Tags", { span: true, h: "Comma se alag karen" })}
             {area("short_desc", "Short description", 2)}

@@ -1,0 +1,136 @@
+const SB = process.env.VITE_SUPABASE_URL;
+const KEY = process.env.VITE_SUPABASE_KEY;
+const GKEY = process.env.GEMINI_API_KEY;
+const MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const BUDGET = 55000;
+
+// Informational words: ye article me nahi chahiye
+const INFO = ["what is", "what are", "how to", "how do", "how does", "why", "guide", "tutorial", "tips", "tricks", "review", "reviews", "vs", "versus", "explained", "beginner", "beginners", "learn", "step by step", "faq", "faqs", "questions"];
+const ALLOW = new Set(["h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "em", "b", "i", "br"]);
+
+const textOf = (h) => String(h || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+const countWords = (h) => { const t = textOf(h); return t ? t.split(" ").length : 0; };
+const hasInfo = (t) => INFO.some((w) => new RegExp(`\\b${w}\\b`, "i").test(t));
+
+async function isAdmin(req) {
+  const t = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+  if (!t) return false;
+  const r = await fetch(`${SB}/auth/v1/user`, { headers: { apikey: KEY, Authorization: `Bearer ${t}` } });
+  return r.ok;
+}
+
+// ---------- safai ----------
+function plain(s) {   // symbols hata do, sirf harf, number, space aur . , : ; ( ) ' " - /
+  return String(s)
+    .replace(/&amp;/gi, " and ").replace(/&nbsp;/gi, " ").replace(/&[a-z#0-9]+;/gi, " ")
+    .replace(/[‘’`´]/g, "'").replace(/[“”]/g, '"').replace(/[—–]/g, ", ").replace(/&/g, " and ")
+    .replace(/[^\p{L}\p{N}\s.,:;()'"\-\/]/gu, " ")
+    .replace(/[ \t]{2,}/g, " ").replace(/ ([,.;:])/g, "$1").replace(/,\s*,/g, ",");
+}
+const plainHtml = (h) => (">" + h + "<").replace(/>([^<]+)</g, (m, t) => ">" + plain(t) + "<").slice(1, -1);
+function cleanHtml(h) {
+  h = h.replace(/<(script|style|iframe|object|embed)[\s\S]*?<\/\1>/gi, "").replace(/<!--[\s\S]*?-->/g, "").replace(/<(\/?)h1\b/gi, "<$1h2");
+  return h.replace(/<\/?([a-z][a-z0-9]*)\b[^>]*>/gi, (m, t) => {
+    t = t.toLowerCase();
+    if (!ALLOW.has(t)) return "";
+    return m.startsWith("</") ? `</${t}>` : t === "br" ? "<br>" : `<${t}>`;
+  }).trim();
+}
+const dropInfo = (h) => h.replace(/<(h2|h3|h4|p|li)>([\s\S]*?)<\/\1>/gi, (m, t, inner) => (hasInfo(inner) ? "" : m)).replace(/<(ul|ol)>\s*<\/\1>/gi, "");
+
+// ---------- prompt ----------
+const FORMAT = `
+
+Reply ONLY in exactly this format, with no extra words and no code fences:
+###DESC###
+(one meta description, 130 to 155 characters, related to the page title, transactional wording)
+###TAGS###
+(8 to 10 tags separated by commas, every tag related to the page title and transactional, for example "name free download", "name for windows 10")
+###HTML###
+(the article, using ONLY these tags: h2, h3, p, ul, li, strong. No h1, no links, no images, no tables)`;
+
+function buildPrompt(b, hasBody, problems) {
+  const { min, max } = b, aim = Math.round((min + max) / 2);
+  const notes = [
+    `Software name: ${b.name}`, b.version && `Version: ${b.version}`, b.developer && `Developer: ${b.developer}`,
+    b.category && `Category: ${b.category}`, b.platform && `Platform: ${b.platform}`, b.license && `License type: ${b.license}`,
+    b.title && `Page title (fixed, do not repeat it fully in headings): ${b.title}`, b.short_desc && `Short description: ${b.short_desc}`,
+    b.sys_req && `System requirements: ${textOf(b.sys_req).slice(0, 1500)}`,
+  ].filter(Boolean).join("\n");
+  const mode = hasBody
+    ? "TASK: Write an improved, more complete and better organized version of the EXISTING ARTICLE given below. Keep every true fact from it, remove filler and repetition, and add useful detail that you are certain about."
+    : "TASK: Write a brand new article from scratch for this software, using only the source notes and facts you are certain about.";
+  return `You are an SEO writer for a software download website. Write in English.
+
+RULES (follow every one):
+- Length: between ${min} and ${max} words. Aim for about ${aim} words.
+- About 90 percent of the keywords you use must be TRANSACTIONAL, for example: download, free download, download for Windows 10 and 11, latest version, direct download link, offline installer, setup file, 64-bit download, install. The remaining 10 percent can be the software name and its features.
+- Do NOT use informational words or headings such as: what is, how to, guide, tutorial, tips, review, vs, why, explained, learn, step by step, faq.
+- Do NOT use symbols. No emojis and no characters like * # @ ~ ^ | _ = + { } [ ] < > and no long dashes. Use only letters, numbers, spaces and these marks: . , : ; ( ) ' " - /
+- Never invent facts: no made up features, prices, file sizes, system requirements or statistics. If you are not sure, leave it out.
+- Never mention cracks, keygens, patches, activators, serial keys or pirated versions.
+- Natural sentences, no keyword stuffing, no repeated sentences.
+- Structure with h2, h3, p, ul, li. Start with a short intro paragraph.
+
+${mode}
+
+SOURCE NOTES:
+${notes}${hasBody ? `\n\nEXISTING ARTICLE:\n${textOf(b.content).slice(0, 8000)}` : ""}${b.extra ? `\n\nADDITIONAL REQUIREMENTS FROM THE EDITOR (follow them, but never break the rules above):\n${String(b.extra).slice(0, 1500)}` : ""}${FORMAT}${problems ? `\n\nYour previous attempt had this problem, fix it: ${problems}` : ""}`;
+}
+
+// ---------- Gemini ----------
+async function gemini(prompt, signal) {
+  const body = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 8192 } };
+  const send = (b) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+    method: "POST", signal, headers: { "x-goog-api-key": GKEY, "content-type": "application/json" }, body: JSON.stringify(b),
+  });
+  let r = await send({ ...body, generationConfig: { ...body.generationConfig, thinkingConfig: { thinkingBudget: 0 } } });
+  let j = await r.json();
+  if (!r.ok && /thinking/i.test(j.error?.message || "")) { r = await send(body); j = await r.json(); }
+  if (!r.ok) {
+    if (r.status === 429) throw new Error("Gemini ki free limit poori ho gayi. Thori der baad dobara try karen.");
+    throw new Error(j.error?.message || `Gemini ${r.status}`);
+  }
+  const c = j.candidates?.[0];
+  const text = (c?.content?.parts || []).map((p) => p.text || "").join("");
+  if (!text) throw new Error(c?.finishReason === "SAFETY" ? "Gemini ne safety ki wajah se jawab roka" : "Gemini ne khali jawab diya");
+  return text;
+}
+
+function parse(raw) {
+  const g = (a, b) => { const i = raw.indexOf(a); if (i < 0) return ""; const s = i + a.length, j = b ? raw.indexOf(b, s) : -1; return raw.slice(s, j < 0 ? undefined : j).trim(); };
+  let html = g("###HTML###").replace(/^```(?:html)?\s*/i, "").replace(/```\s*$/, "");
+  html = dropInfo(plainHtml(cleanHtml(html)));
+  const desc = plain(g("###DESC###", "###TAGS###")).replace(/\s+/g, " ").trim().slice(0, 160);
+  const tags = g("###TAGS###", "###HTML###").split(",").map((t) => plain(t).replace(/\s+/g, " ").trim()).filter((t) => t && !hasInfo(t)).slice(0, 10);
+  return { html, desc, tags, words: countWords(html) };
+}
+
+export default async function handler(req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  if (req.method !== "POST") return res.status(405).json({ error: "POST chahiye" });
+  try {
+    if (!(await isAdmin(req))) return res.status(401).json({ error: "Login zaroori hai" });
+    if (!GKEY) return res.status(500).json({ error: "GEMINI_API_KEY Vercel me nahi lagi" });
+    const b = typeof req.body === "string" ? JSON.parse(req.body) : req.body || {};
+    if (!b.name) return res.status(400).json({ error: "Name nahi mila" });
+    b.min = Math.max(300, Math.min(+b.min || 700, 3000));
+    b.max = Math.max(b.min + 100, Math.min(+b.max || 1100, 4000));
+    const hasBody = textOf(b.content).length > 80;
+
+    const t0 = Date.now(), signal = AbortSignal.timeout(BUDGET);
+    let problems = "", out;
+    for (let i = 0; i < 2; i++) {
+      if (i > 0 && Date.now() - t0 > BUDGET - 25000) break;
+      out = parse(await gemini(buildPrompt(b, hasBody, problems), signal));
+      if (out.words >= b.min * 0.9 && out.words <= b.max * 1.1) break;
+      problems = `The article had ${out.words} words. It must be between ${b.min} and ${b.max} words.`;
+    }
+    if (!out || out.words < b.min * 0.8 || out.words > b.max * 1.2) {
+      return res.status(422).json({ error: `Article ${out?.words || 0} words ka aaya (chahiye ${b.min} se ${b.max}). Dobara try karen.` });
+    }
+    res.json({ html: out.html, desc: out.desc, tags: out.tags, words: out.words });
+  } catch (e) {
+    res.status(500).json({ error: e.name === "TimeoutError" ? "Time khatam ho gaya. Dobara try karen." : e.message });
+  }
+}
