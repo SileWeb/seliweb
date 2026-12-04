@@ -6,6 +6,8 @@ const BUDGET = 55000;
 // Informational words: ye article me nahi chahiye
 const INFO = ["what is", "what are", "how to", "how do", "how does", "why", "guide", "tutorial", "tips", "tricks", "review", "reviews", "vs", "versus", "explained", "beginner", "beginners", "learn", "step by step", "faq", "faqs", "questions"];
 const ALLOW = new Set(["h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "em", "b", "i", "br"]);
+const LICENSES = ["full_version", "freeware", "open_source", "shareware", "trial"];
+const FIELD_KEYS = ["category_id", "developer", "subcategory", "license_type", "languages"];
 
 const textOf = (h) => String(h || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
 const countWords = (h) => { const t = textOf(h); return t ? t.split(" ").length : 0; };
@@ -87,12 +89,13 @@ ${notes}${hasBody ? `\n\nEXISTING ARTICLE:\n${textOf(b.content).slice(0, 8000)}`
 }
 
 // ---------- Gemini ----------
-async function gemini(prompt, signal, gkey) {
-  const body = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 8192 } };
+async function gemini(prompt, signal, gkey, extra = {}) {
+  const gen = { temperature: 0.7, maxOutputTokens: 8192, ...extra };
+  const body = { contents: [{ parts: [{ text: prompt }] }], generationConfig: gen };
   const send = (b) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
     method: "POST", signal, headers: { "x-goog-api-key": gkey, "content-type": "application/json" }, body: JSON.stringify(b),
   });
-  let r = await send({ ...body, generationConfig: { ...body.generationConfig, thinkingConfig: { thinkingBudget: 0 } } });
+  let r = await send({ ...body, generationConfig: { ...gen, thinkingConfig: { thinkingBudget: 0 } } });
   let j = await r.json();
   if (!r.ok && /thinking/i.test(j.error?.message || "")) { r = await send(body); j = await r.json(); }
   if (!r.ok) {
@@ -115,6 +118,38 @@ function parse(raw) {
   return { html, desc, tags, words: countWords(html) };
 }
 
+// ---------- Basic information ke missing fields ----------
+async function fillFields(b, gkey) {
+  const want = (Array.isArray(b.missing) ? b.missing : []).filter((k) => FIELD_KEYS.includes(k));
+  if (!want.length) return { fields: {}, skipped: [] };
+  const cats = (Array.isArray(b.categories) ? b.categories : []).slice(0, 40).map((c) => ({ id: String(c.id), name: String(c.name || "") }));
+  const subs = (Array.isArray(b.subcategories) ? b.subcategories : []).slice(0, 60).map(String);
+  const prompt = `You are filling missing catalog fields for a software download website.
+Software name: ${b.name}
+${b.version ? `Version: ${b.version}\n` : ""}${b.category ? `Category: ${b.category}\n` : ""}${b.short_desc ? `Short description: ${b.short_desc}\n` : ""}${textOf(b.content) ? `Article start: ${textOf(b.content).slice(0, 1200)}\n` : ""}
+Return ONLY a JSON object with exactly these keys: ${want.join(", ")}.
+Rules for each key:
+- category_id: the best matching id from this list, or null if none fits: ${JSON.stringify(cats)}
+- developer: the company or person who makes this software. Only if you are confident it is correct, otherwise null.
+- subcategory: a short type of 1 to 3 words, like "Download Managers", "Video Players" or "Racing Games". Prefer one of these existing ones if it fits: ${JSON.stringify(subs)}. Otherwise a new short one, or null if unsure.
+- license_type: one of ${LICENSES.join(", ")}, or null if unsure.
+- languages: like "Multilingual" or "English", or null if unsure.
+Never guess. Use null whenever you are not sure.`;
+  const text = await gemini(prompt, AbortSignal.timeout(BUDGET), gkey, { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: 600 });
+  let j;
+  try { j = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "").trim()); } catch { throw new Error("Gemini ka jawab samajh nahi aaya, dobara try karen"); }
+  const clean = (s) => String(s).replace(/[<>{}\[\]*#@|\\]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
+  const fields = {}, skipped = [];
+  for (const k of want) {
+    let v = j?.[k];
+    if (k === "category_id") v = cats.find((c) => c.id === String(v)) ? String(v) : null;
+    else if (k === "license_type") v = LICENSES.includes(v) ? v : null;
+    else v = typeof v === "string" && clean(v) ? clean(v) : null;
+    if (v) fields[k] = v; else skipped.push(k);
+  }
+  return { fields, skipped };
+}
+
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") return res.status(405).json({ error: "POST chahiye" });
@@ -125,6 +160,9 @@ export default async function handler(req, res) {
     if (!gkey) return res.status(400).json({ error: "Gemini key nahi lagi. Post form me 'Gemini AI Writer' ke andar key paste karke Save karen." });
     const b = typeof req.body === "string" ? JSON.parse(req.body) : req.body || {};
     if (!b.name) return res.status(400).json({ error: "Name nahi mila" });
+
+    if (b.mode === "fields") return res.json(await fillFields(b, gkey));
+
     b.min = Math.max(300, Math.min(+b.min || 700, 3000));
     b.max = Math.max(b.min + 100, Math.min(+b.max || 1100, 4000));
     const hasBody = textOf(b.content).length > 80;

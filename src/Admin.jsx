@@ -6,7 +6,7 @@ import { Categories, Comments, Settings } from "./AdminTabs.jsx";
 import { ImportTab } from "./AdminImport.jsx";
 import { Stats } from "./AdminStats.jsx";
 import { PostsList } from "./AdminPosts.jsx";
-import { AIWriter } from "./AIWriter.jsx";
+import { AIWriter, AIFillBasic } from "./AIWriter.jsx";
 import { useSettings } from "./site.jsx";
 
 const EMPTY = { name: "", slug: "", category_id: "", subcategory: "", short_desc: "", seo_title: "", content: "", sys_req: "", developer: "", license_type: "full_version", languages: "Multilingual", file_name: "", platform: "Windows", uploaded_by: "", tags: "", rating: 4.5, rating_count: 0, is_featured: false, icon_url: "", images: [], status: "published", custom_schema: "", source_type: "none", source_id: "", auto_update: true, official_site: "", publish_at: "", image_alts: [] };
@@ -111,7 +111,11 @@ export default function Admin() {
 
       {tab === "edit" && <>
         <h2 style={{ color: "#222325" }}>{editId ? "Edit post" : "New post"}</h2>
-        <div className="a-card"><h3><b>1</b>Basic information</h3><p className="a-sub">Naam, category aur details</p>
+        <div className="a-card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+            <div><h3><b>1</b>Basic information</h3><p className="a-sub">Naam, category aur details</p></div>
+            <AIFillBasic f={f} setF={setF} cats={cats} vs={vs} />
+          </div>
           <div className="a-g">
             {inp("name", "Name *")}{inp("slug", "URL slug", { h: "Khali ho to naam se khud ban jaye ga" })}
             <F l="Category *"><select value={f.category_id} onChange={(e) => setF({ ...f, category_id: e.target.value })}><option value="">Select category</option>{cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></F>
