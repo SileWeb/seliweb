@@ -1,6 +1,5 @@
 const SB = process.env.VITE_SUPABASE_URL;
 const KEY = process.env.VITE_SUPABASE_KEY;
-const GKEY = process.env.GEMINI_API_KEY;
 const MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 const BUDGET = 55000;
 
@@ -12,11 +11,20 @@ const textOf = (h) => String(h || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g
 const countWords = (h) => { const t = textOf(h); return t ? t.split(" ").length : 0; };
 const hasInfo = (t) => INFO.some((w) => new RegExp(`\\b${w}\\b`, "i").test(t));
 
-async function isAdmin(req) {
-  const t = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-  if (!t) return false;
-  const r = await fetch(`${SB}/auth/v1/user`, { headers: { apikey: KEY, Authorization: `Bearer ${t}` } });
+const tokenOf = (req) => (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+async function isAdmin(token) {
+  if (!token) return false;
+  const r = await fetch(`${SB}/auth/v1/user`, { headers: { apikey: KEY, Authorization: `Bearer ${token}` } });
   return r.ok;
+}
+// Gemini key: pehle Vercel env, warna admin panel me paste ki hui key (database se)
+async function getKey(token) {
+  if (process.env.GEMINI_API_KEY) return process.env.GEMINI_API_KEY;
+  try {
+    const r = await fetch(`${SB}/rest/v1/auto_config?id=eq.1&select=data`, { headers: { apikey: KEY, Authorization: `Bearer ${token}` } });
+    const j = r.ok ? await r.json() : [];
+    return String(j[0]?.data?.gemini_key || "").trim();
+  } catch { return ""; }
 }
 
 // ---------- safai ----------
@@ -79,16 +87,17 @@ ${notes}${hasBody ? `\n\nEXISTING ARTICLE:\n${textOf(b.content).slice(0, 8000)}`
 }
 
 // ---------- Gemini ----------
-async function gemini(prompt, signal) {
+async function gemini(prompt, signal, gkey) {
   const body = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 8192 } };
   const send = (b) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
-    method: "POST", signal, headers: { "x-goog-api-key": GKEY, "content-type": "application/json" }, body: JSON.stringify(b),
+    method: "POST", signal, headers: { "x-goog-api-key": gkey, "content-type": "application/json" }, body: JSON.stringify(b),
   });
   let r = await send({ ...body, generationConfig: { ...body.generationConfig, thinkingConfig: { thinkingBudget: 0 } } });
   let j = await r.json();
   if (!r.ok && /thinking/i.test(j.error?.message || "")) { r = await send(body); j = await r.json(); }
   if (!r.ok) {
     if (r.status === 429) throw new Error("Gemini ki free limit poori ho gayi. Thori der baad dobara try karen.");
+    if (r.status === 400 && /api key/i.test(j.error?.message || "")) throw new Error("Gemini key ghalat hai. Dobara copy karke paste karen.");
     throw new Error(j.error?.message || `Gemini ${r.status}`);
   }
   const c = j.candidates?.[0];
@@ -110,8 +119,10 @@ export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") return res.status(405).json({ error: "POST chahiye" });
   try {
-    if (!(await isAdmin(req))) return res.status(401).json({ error: "Login zaroori hai" });
-    if (!GKEY) return res.status(500).json({ error: "GEMINI_API_KEY Vercel me nahi lagi" });
+    const token = tokenOf(req);
+    if (!(await isAdmin(token))) return res.status(401).json({ error: "Login zaroori hai" });
+    const gkey = await getKey(token);
+    if (!gkey) return res.status(400).json({ error: "Gemini key nahi lagi. Post form me 'Gemini AI Writer' ke andar key paste karke Save karen." });
     const b = typeof req.body === "string" ? JSON.parse(req.body) : req.body || {};
     if (!b.name) return res.status(400).json({ error: "Name nahi mila" });
     b.min = Math.max(300, Math.min(+b.min || 700, 3000));
@@ -122,7 +133,7 @@ export default async function handler(req, res) {
     let problems = "", out;
     for (let i = 0; i < 2; i++) {
       if (i > 0 && Date.now() - t0 > BUDGET - 25000) break;
-      out = parse(await gemini(buildPrompt(b, hasBody, problems), signal));
+      out = parse(await gemini(buildPrompt(b, hasBody, problems), signal, gkey));
       if (out.words >= b.min * 0.9 && out.words <= b.max * 1.1) break;
       problems = `The article had ${out.words} words. It must be between ${b.min} and ${b.max} words.`;
     }
