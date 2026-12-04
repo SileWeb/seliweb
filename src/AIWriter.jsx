@@ -18,16 +18,36 @@ async function writeCfg(patch) {
   const { error } = await supabase.from("auto_config").upsert({ id: 1, data: next });
   return error;
 }
+
+// Server ka jawab JSON na ho to asli wajah dikhata hai (status + jawab ka hissa)
 async function callApi(body) {
   const { data: { session } } = await supabase.auth.getSession();
-  const r = await fetch("/api/ai-article", {
-    method: "POST",
-    headers: { "content-type": "application/json", Authorization: `Bearer ${session.access_token}` },
-    body: JSON.stringify(body),
-  });
-  const j = await r.json().catch(() => ({ error: "Jawab samajh nahi aaya (local vite me /api nahi chalta, deploy par try karen)" }));
-  if (!r.ok || j.error) throw new Error(j.error || r.status);
-  return j;
+  let r;
+  try {
+    r = await fetch("/api/ai-article", {
+      method: "POST",
+      signal: AbortSignal.timeout(65000),
+      headers: { "content-type": "application/json", Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new Error(e.name === "TimeoutError"
+      ? "65 second tak koi jawab nahi aaya. Server ne beech me kaat diya hoga (vercel.json me maxDuration 60 lagayen)."
+      : "Server tak request nahi pahunchi: " + (e.message || e));
+  }
+  const raw = await r.text();
+  let j = null;
+  try { j = JSON.parse(raw); } catch { /* JSON nahi tha */ }
+  if (j && r.ok && !j.error) return j;
+  if (j?.error) throw new Error(j.error);
+
+  const isHtml = /<!doctype html|<html/i.test(raw);
+  const snip = raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+  let hint = "";
+  if (r.status === 504 || /FUNCTION_INVOCATION_TIMEOUT|timed out|timeout/i.test(raw)) hint = "Vercel ne function waqt se pehle kaat diya. vercel.json me maxDuration 60 lagayen aur dobara deploy karen.";
+  else if (/FUNCTION_INVOCATION_FAILED/i.test(raw) || r.status === 500) hint = "Server function crash hua. Vercel dashboard, Logs me error dekhen.";
+  else if (r.status === 404 || isHtml) hint = "/api/ai-article mila hi nahi. Ya to aap localhost par hain (wahan /api nahi chalta), ya naya deploy nahi hua. Apni asli website (domain) par admin kholen.";
+  throw new Error(`Server ne JSON nahi diya (HTTP ${r.status}). ${hint}${snip ? ` [${snip}]` : ""}`);
 }
 
 // ---------------- Content & SEO: article likhne wala ----------------

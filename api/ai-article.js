@@ -1,6 +1,6 @@
 const SB = process.env.VITE_SUPABASE_URL;
 const KEY = process.env.VITE_SUPABASE_KEY;
-const BUDGET = 56000;   // vercel.json me maxDuration 60 hona chahiye
+const BUDGET = 50000;   // vercel.json me maxDuration 60 hona chahiye
 
 // Informational words: ye article me nahi chahiye
 const INFO = ["what is", "what are", "how to", "how do", "how does", "why", "guide", "tutorial", "tips", "tricks", "review", "reviews", "vs", "versus", "explained", "beginner", "beginners", "learn", "step by step", "faq", "faqs", "questions"];
